@@ -21,6 +21,7 @@
 --miss:light-dark(#e2412f,#ff7a68);--missSoft:light-dark(#fdece9,#3a1a16);--warn:light-dark(#b86e00,#f2b54a)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:Sora,Inter,sans-serif;line-height:1.1;text-wrap:balance;margin:0}
 h1{font-size:clamp(26px,3.4vw,40px)}h2{font-size:22px}h3{font-size:17px}
@@ -139,6 +140,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid v
 <!-- ============ CIBLE ============ -->
 <section data-v="cible" class="band"><div class="wrap">
   <div class="row" style="justify-content:space-between"><h1>Ta cible, tes offres, ton CV</h1><span class="ia" id="iaBadge"><i></i><span>IA : vérification…</span></span></div>
+  <form id="codeBox" hidden class="row" style="margin:10px 0 0" onsubmit="return false"><label for="codeIA" style="margin:0">Code d'accès IA</label><input id="codeIA" type="password" autocomplete="off" style="width:180px"><button class="btn sm pri" id="codeGo">Activer l'IA</button><span class="tiny muted">Sans code, Calibre marche en mode local.</span></form>
   <p class="muted" style="max-width:70ch">Calibre lit les offres comme un logiciel de tri (ATS), en extrait les mots-clés qui comptent, puis mesure ce que ton CV couvre déjà. Il ne t'invente jamais une compétence : c'est toi qui confirmes ce que tu maîtrises.</p>
   <p class="note" id="exNote">Exemple pré-rempli pour te montrer le fonctionnement : remplace-le par tes infos.</p>
   <div class="grid2" style="margin-top:18px">
@@ -433,13 +435,27 @@ function evaluer(src,mots,cible){
 }
 
 /* ---------- IA (Claude via la page) ---------- */
-let SAMPLE=null,DL=null;
-const iaOK=()=>!!SAMPLE;
+let SAMPLE=null,DL=null,SITE_IA=false;
+const IA_URL='https://umqztmjhvkelviddnjcm.supabase.co/functions/v1/calibre-ia';
+let CODE='';try{CODE=localStorage.getItem('calibre-code')||''}catch(e){}
+const iaOK=()=>!!SAMPLE||SITE_IA;
+async function appelSite(prompt,tier){
+  const r=await fetch(IA_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt,tier,code:CODE})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){if(j.code==='bad_code'){SITE_IA=false;CODE='';try{localStorage.removeItem('calibre-code')}catch(e){}$('#codeBox').hidden=false;setIA()}
+    throw {code:j.code||'unavailable',message:j.erreur||'Erreur IA'}}
+  return {text:j.text||''};
+}
+async function pingIA(code){
+  const r=await fetch(IA_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ping:true,code})});
+  return r.ok?await r.json():{ia:false};
+}
 function setIA(){const b=$('#iaBadge');b.classList.toggle('on',iaOK());b.lastElementChild.textContent=iaOK()?'IA connectée':'Mode local (sans IA)';
   $('#fillIA').hidden=!iaOK();$('#goAnalyse').textContent=iaOK()?'Analyser avec l\'IA':'Analyser mon CV';}
 async function demander(prompt,tier){
   const consigne='Tu réponds UNIQUEMENT par un objet JSON valide, sans texte autour, sans balise de code.\n\n';
   let r;
+  if(!SAMPLE){r=await appelSite(consigne+prompt,tier||'default');const t=r.text;const a=t.indexOf('{'),b=t.lastIndexOf('}');return JSON.parse(t.slice(a,b+1))}
   if(typeof SAMPLE.json==='function'){try{return await SAMPLE.json(consigne+prompt,{modelTier:tier||'default'})}catch(e){if(e&&(e.code==='not_granted'||e.code==='rate_limited'))throw e}}
   r=await SAMPLE(consigne+prompt,{modelTier:tier||'default'});
   const t=r.text||'';const a=t.indexOf('{'),b=t.lastIndexOf('}');
@@ -599,7 +615,11 @@ $('#ftGo').onclick=async()=>{
   catch(e){toast('Recherche impossible : '+(e.message||'réseau'))}
   finally{b.disabled=false;b.innerHTML=t}
 };
-if(!window.claude)$('#ftBox').hidden=false;
+if(!window.claude){$('#ftBox').hidden=false;
+  pingIA(CODE).then(j=>{if(!j.ia)return;if(j.codeOk){SITE_IA=true;setIA()}else $('#codeBox').hidden=false}).catch(()=>{});
+  $('#codeGo').onclick=async()=>{const c=$('#codeIA').value.trim();if(!c)return;
+    try{const j=await pingIA(c);if(j.ia&&j.codeOk){CODE=c;try{localStorage.setItem('calibre-code',c)}catch(e){}SITE_IA=true;$('#codeBox').hidden=true;setIA();toast('IA activée.')}else toast('Code incorrect.')}catch(e){toast('IA injoignable.')}};
+}
 
 /* import de fichier */
 async function lireFichier(f){
@@ -627,7 +647,7 @@ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('hover');importer(e.dat
 
 /* bouton analyser */
 async function occuper(btn,fn){const t=btn.innerHTML;btn.disabled=true;btn.innerHTML='<span class="busy"></span> En cours…';
-  try{await fn()}catch(e){console.log(e);toast(e&&e.code==='not_granted'?'Accès à l\'IA refusé : Calibre passe en mode local.':e&&e.code==='rate_limited'?'IA très sollicitée, réessaie dans un instant.':'L\'IA n\'a pas pu répondre, mode local utilisé.');if(e&&e.code==='not_granted'){SAMPLE=null;setIA()}throw e}
+  try{await fn()}catch(e){console.log(e);toast(e&&e.code==='bad_code'?'Code d\'accès incorrect.':e&&e.message&&!SAMPLE?e.message+' (mode local utilisé)':e&&e.code==='not_granted'?'Accès à l\'IA refusé : Calibre passe en mode local.':e&&e.code==='rate_limited'?'IA très sollicitée, réessaie dans un instant.':'L\'IA n\'a pas pu répondre, mode local utilisé.');if(e&&e.code==='not_granted'){SAMPLE=null;setIA()}throw e}
   finally{btn.disabled=false;btn.innerHTML=t;if(btn.id==='goAnalyse')setIA()}}
 $('#goAnalyse').onclick=async()=>{
   if(!S.offres.some(o=>words(o)>15)){toast('Colle au moins une offre complète.');return}

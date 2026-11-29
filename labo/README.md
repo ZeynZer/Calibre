@@ -1,0 +1,60 @@
+# Labo Calibre : notre propre mini-IA
+
+But : un petit modèle qui **découpe un CV importé** (nom, poste, entreprise, dates, missions, diplômes, compétences…) pour remplir l'éditeur automatiquement, **gratuitement et dans le navigateur**, sans appeler d'API.
+
+Il n'écrit pas : il reconnaît. C'est pour ça qu'il peut être petit (68 millions de paramètres, ~70 Mo une fois compressé) et tourner sur n'importe quel ordinateur ou téléphone récent.
+
+## Comment ça marche
+
+1. `generer_cv.py` invente des milliers de faux CV (8 secteurs, des dizaines de mises en page, de formats de dates et de titres de rubrique) et note pour chaque mot ce qu'il est. Aucune donnée réelle : pas de souci de RGPD.
+2. `entrainer.py` part de **DistilCamemBERT**, un modèle qui comprend déjà le français, et lui apprend cette tâche précise.
+3. `tester.py` l'essaie sur un vrai CV et affiche ce qu'il a compris, au format de l'éditeur Calibre.
+4. `exporter.py` le convertit pour le navigateur (ONNX compressé en 8 bits, lu par Transformers.js).
+
+## Installation (une fois, sur ton PC Windows)
+
+```bash
+cd labo
+python -m venv .venv
+.venv\Scripts\activate
+# PyTorch pour les cartes RTX 50 (architecture Blackwell) : version CUDA 12.8 ou plus récente
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements.txt
+python -c "import torch; print(torch.cuda.get_device_name(0))"   # doit afficher ta RTX 5060
+```
+
+## Lancer l'expérience
+
+```bash
+python generer_cv.py --apercu 2        # regarde à quoi ressemblent les faux CV
+python generer_cv.py --nombre 20000    # crée le jeu d'entraînement (quelques secondes)
+python entrainer.py                    # 15 à 30 min sur la RTX 5060
+python tester.py chemin\vers\un_vrai_cv.pdf
+```
+
+`entrainer.py` affiche à la fin un tableau avec un score **F1 par étiquette** (1,0 = parfait). Au-dessus de 0,90 sur les faux CV, c'est bon signe ; le vrai test, c'est `tester.py` sur de vrais CV (le tien, celui de ta sœur…).
+
+Si la mémoire graphique sature : `python entrainer.py --lot 8`.
+
+## L'améliorer
+
+Le modèle ne sera jamais meilleur que les faux CV qu'on lui montre. Quand `tester.py` se trompe sur un vrai CV, regarde pourquoi (mise en page inconnue, métier absent, format de date bizarre) et ajoute ce cas au générateur. C'est la boucle normale : tester → corriger les données → réentraîner.
+
+Pistes :
+- ajouter des secteurs (transport, juridique, enseignement, sport, agriculture…) ;
+- imiter les CV en deux colonnes (lignes mélangées), les fautes de frappe, les CV en anglais ;
+- faire écrire par Claude quelques centaines de CV très variés pour compléter les gabarits.
+
+## L'intégrer au site
+
+```bash
+python -m venv .venv-export && .venv-export\Scripts\activate
+pip install -r requirements-export.txt
+python exporter.py
+```
+
+Le dossier `web/` obtenu (~70 Mo) se met dans le dépôt, et on branche le bouton « Remplir depuis mon CV importé » dessus. Le modèle se télécharge une fois chez le visiteur puis reste en cache.
+
+## Résultat du test de la chaîne
+
+Toute la chaîne (génération → entraînement → test → export) a été vérifiée avec un modèle miniature de 2 couches entraîné 30 s sur processeur avec 600 CV : F1 global 0,67, déjà ~0,99 sur nom, e-mail, téléphone, ville et titre. Le vrai modèle (6 couches, 20 000 CV, carte graphique) doit faire nettement mieux sur les postes, dates et missions, qui sont les plus difficiles.

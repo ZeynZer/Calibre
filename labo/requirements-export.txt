@@ -1,0 +1,5 @@
+# Export pour le navigateur (à installer dans un environnement séparé)
+optimum[onnx]
+onnxruntime
+transformers
+sentencepiece

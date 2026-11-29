@@ -1,0 +1,8 @@
+# Entraînement (installe d'abord PyTorch pour ta carte : voir README)
+transformers>=4.45
+datasets
+accelerate
+seqeval
+pypdf
+sentencepiece
+protobuf
