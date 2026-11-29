@@ -24,22 +24,35 @@ const cors = (o: string | null) => ({
 let jeton: { valeur: string; expire: number } | null = null;
 async function getToken(): Promise<string> {
   if (jeton && Date.now() < jeton.expire) return jeton.valeur;
-  const id = Deno.env.get("FT_CLIENT_ID"), secret = Deno.env.get("FT_CLIENT_SECRET");
-  if (!id || !secret) throw new Error("Secrets FT_CLIENT_ID / FT_CLIENT_SECRET manquants");
-  const r = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: id,
-      client_secret: secret,
-      scope: "api_offresdemploiv2 o2dsoffre",
-    }),
-  });
-  if (!r.ok) throw new Error(`Authentification France Travail refusée (${r.status})`);
-  const j = await r.json();
-  jeton = { valeur: j.access_token, expire: Date.now() + ((j.expires_in ?? 1200) - 60) * 1000 };
-  return jeton.valeur;
+  // .trim() : un espace ou un retour à la ligne copié avec la clé suffit à faire échouer la connexion
+  const id = (Deno.env.get("FT_CLIENT_ID") ?? "").trim(), secret = (Deno.env.get("FT_CLIENT_SECRET") ?? "").trim();
+  if (!id || !secret) throw new Error("Secrets FT_CLIENT_ID / FT_CLIENT_SECRET manquants dans Supabase");
+  // On essaie les formulations de « scope » utilisées par France Travail selon l'ancienneté de l'application
+  const scopes = ["api_offresdemploiv2 o2dsoffre", "api_offresdemploiv2", `application_${id} api_offresdemploiv2 o2dsoffre`];
+  let derniere = "";
+  for (const scope of scopes) {
+    const r = await fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: id, client_secret: secret, scope }),
+    });
+    const texte = await r.text();
+    if (r.ok) {
+      const j = JSON.parse(texte);
+      jeton = { valeur: j.access_token, expire: Date.now() + ((j.expires_in ?? 1200) - 60) * 1000 };
+      console.log(`Connexion France Travail OK (scope « ${scope} »)`);
+      return jeton.valeur;
+    }
+    let err = "";
+    try { const j = JSON.parse(texte); err = [j.error, j.error_description].filter(Boolean).join(" : "); } catch { err = texte.slice(0, 200); }
+    derniere = `${r.status} ${err}`;
+    console.error(`Connexion France Travail refusée avec le scope « ${scope} » : ${derniere} (identifiant de ${id.length} caractères, clé de ${secret.length} caractères)`);
+    if (/invalid_client/i.test(err)) break; // identifiants faux : inutile d'essayer d'autres scopes
+  }
+  const aide = /invalid_client/i.test(derniere) ? "identifiant ou clé secrète incorrects"
+    : /scope/i.test(derniere) ? "l'application n'est pas abonnée à l'API Offres d'emploi v2"
+    : "voir les journaux de la fonction";
+  throw new Error(`Authentification France Travail refusée (${derniere}) : ${aide}`);
 }
 
 // Limite simple : 30 recherches par minute et par IP
