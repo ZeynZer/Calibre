@@ -132,7 +132,15 @@ for e, m in morceaux:
     elif section == "int" and e in ("COMPETENCE", "MISSION"): e = "INTERET"
     elif section == "lang" and e in ("COMPETENCE", "INTERET"): e = "LANGUE"
     corriges.append((e, m))
-morceaux = corriges
+# Une compétence ou une mission coupée sur deux lignes (« Prises » + « de sang… ») : on recolle la suite
+recolles = []
+for e, m in corriges:
+    if (recolles and e in ("COMPETENCE", "MISSION", "INTERET") and recolles[-1][0] == e
+            and (m[:1].islower() or m.split()[0].lower() in ("et", "de", "des", "du", "d'", "en", "avec", "ou"))):
+        recolles[-1] = (e, recolles[-1][1] + " " + m)
+    else:
+        recolles.append((e, m))
+morceaux = recolles
 
 # Reconstruit un CV structuré, au format de l'éditeur Calibre
 cv = {"nom": "", "titre": "", "email": "", "tel": "", "ville": "", "linkedin": "", "resume": "",
