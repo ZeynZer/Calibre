@@ -64,6 +64,19 @@ def lire_pdf(f):
     return "\n".join(pages)
 
 
+def recoller_titres(texte):
+    """Titres en lettres espacées (« E X P É R I E N C E », « Q UALITÉS ») : on recolle les lettres."""
+    out = []
+    for l in texte.splitlines():
+        t = l.strip(); m = t.split()
+        if len(m) >= 2 and len(t) <= 45 and t == t.upper() and any(c.isalpha() for c in t):
+            moy = len("".join(m)) / len(m)
+            if moy <= 3.5 or (len(m) == 2 and len(m[0]) == 1):
+                l = "".join(m)
+        out.append(l)
+    return "\n".join(out)
+
+
 def mots(texte):
     out = []
     for ligne in texte.splitlines():
@@ -72,7 +85,7 @@ def mots(texte):
     return out
 
 
-TEXTE = lire(a.fichier)
+TEXTE = recoller_titres(lire(a.fichier))
 if a.texte:
     print(TEXTE); sys.exit()
 W = mots(TEXTE)

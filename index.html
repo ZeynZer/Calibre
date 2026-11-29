@@ -635,8 +635,16 @@ async function chargerIAL(maj){
   const sp=tok.encode('');
   IAL={T,tok,model,lab:model.config.id2label,cls:sp[0],sep:sp[sp.length-1]};return IAL;
 }
+/* Titres en lettres espacées (« E X P É R I E N C E », « Q UALITÉS ») : on recolle les lettres */
+function recollerTitres(texte){
+  return String(texte||'').split('\n').map(l=>{const t=l.trim(),m=t.split(/\s+/);
+    if(m.length<2||t.length>45||t!==t.toUpperCase()||!/[A-ZÀ-Ý]/.test(t))return l;
+    const moy=m.join('').length/m.length;
+    return moy<=3.5||(m.length===2&&m[0].length===1)?m.join(''):l}).join('\n');
+}
 async function etiqueterIAL(texte){
   const {T,tok,model,lab,cls,sep}=IAL;
+  texte=recollerTitres(texte);
   const W=lines(texte).flatMap(l=>[...l.split(/\s+/),RET]);const etiq=[];
   for(let i=0;i<W.length;i+=180){
     const part=W.slice(i,i+180),ids=[cls],prem=[];
@@ -736,7 +744,7 @@ async function lireFichier(f){
   if(ext==='pdf'){if(!window.pdfjsLib)throw new Error('Lecteur PDF indisponible');
     const pdf=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;const pages=[];
     for(let i=1;i<=pdf.numPages;i++){const page=await pdf.getPage(i);pages.push(colonnesPDF((await page.getTextContent()).items,page.getViewport({scale:1}).width))}
-    return pages.join('\n').replace(/[ \t]+/g,' ').split('\n').map(l=>l.trim()).filter(Boolean).join('\n').trim()}
+    return recollerTitres(pages.join('\n').replace(/[ \t]+/g,' ').split('\n').map(l=>l.trim()).filter(Boolean).join('\n').trim())}
   throw new Error('Format non pris en charge');
 }
 async function importer(f){
