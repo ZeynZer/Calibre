@@ -96,17 +96,43 @@ if a.brut:
     sys.exit()
 
 # Regroupe les mots en morceaux (B- puis I-)
+LIENS_DATES = {"–", "-", "—", "à", "au", "/", ">", "->", "jusqu'à"}
 morceaux, cour = [], None
 for w, l in zip(W, etiq):
     if w == RETOUR: continue          # un retour à la ligne ne coupe pas un morceau : la suite peut être en I-
     if l == "O":
+        # « 01/2019 – 07/2025 » : on garde le tiret pour fusionner début et fin
+        if cour and cour[0] == "DATES" and w.lower() in LIENS_DATES:
+            cour[1].append(w); continue
         cour = None; continue
     t, e = l.split("-", 1)
+    if e == "DATES" and cour and cour[0] == "DATES":
+        cour[1].append(w); continue
     if t == "B" or not cour or cour[0] != e:
         cour = [e, [w]]; morceaux.append(cour)
     else:
         cour[1].append(w)
+for m in morceaux:   # retire un tiret resté seul à la fin
+    while m[0] == "DATES" and len(m[1]) > 1 and m[1][-1].lower() in LIENS_DATES: m[1].pop()
 morceaux = [(e, " ".join(m)) for e, m in morceaux]
+
+# La rubrique en cours corrige les confusions : sous « Compétences », une « mission » est une compétence
+import re, unicodedata
+def rubrique(titre):
+    t = unicodedata.normalize("NFD", titre.lower()).encode("ascii", "ignore").decode()
+    for k, mots_cles in (("comp", ("competence", "savoir", "atout", "qualite", "outil", "point")), ("exp", ("experience", "parcours prof", "emploi")),
+                         ("form", ("formation", "diplome", "etude", "academique")), ("lang", ("langue",)), ("int", ("interet", "loisir", "passion", "activite")),
+                         ("contact", ("contact", "coordonnee", "information")), ("prof", ("profil", "propos", "objectif", "presentation"))):
+        if any(m in t for m in mots_cles): return k
+    return None
+section, corriges = None, []
+for e, m in morceaux:
+    if e == "SECTION": section = rubrique(m) or section
+    elif section == "comp" and e in ("MISSION", "INTERET", "RESUME"): e = "COMPETENCE"
+    elif section == "int" and e in ("COMPETENCE", "MISSION"): e = "INTERET"
+    elif section == "lang" and e in ("COMPETENCE", "INTERET"): e = "LANGUE"
+    corriges.append((e, m))
+morceaux = corriges
 
 # Reconstruit un CV structuré, au format de l'éditeur Calibre
 cv = {"nom": "", "titre": "", "email": "", "tel": "", "ville": "", "linkedin": "", "resume": "",
