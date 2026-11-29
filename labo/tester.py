@@ -106,8 +106,9 @@ for w, l in zip(W, etiq):
     if w == RETOUR: continue          # un retour à la ligne ne coupe pas un morceau : la suite peut être en I-
     if l == "O":
         # « 01/2019 – 07/2025 » : on garde le tiret pour fusionner début et fin
-        if cour and cour[0] == "DATES" and w.lower() in LIENS_DATES:
-            cour[1].append(w); continue
+        # le séparateur peut être un tiret, « à », ou un symbole dessiné par la police (flèche…) : on le remplace par « – »
+        if cour and cour[0] == "DATES" and (w.lower() in LIENS_DATES or not any(c.isalnum() for c in w)):
+            cour[1].append("–" if w.lower() not in ("à", "au", "jusqu'à") else w); continue
         cour = None; continue
     t, e = l.split("-", 1)
     if e == "DATES" and cour and cour[0] == "DATES":
@@ -117,7 +118,7 @@ for w, l in zip(W, etiq):
     else:
         cour[1].append(w)
 for m in morceaux:   # retire un tiret resté seul à la fin
-    while m[0] == "DATES" and len(m[1]) > 1 and m[1][-1].lower() in LIENS_DATES: m[1].pop()
+    while m[0] == "DATES" and len(m[1]) > 1 and (m[1][-1].lower() in LIENS_DATES or not any(c.isalnum() for c in m[1][-1])): m[1].pop()
 morceaux = [(e, " ".join(m)) for e, m in morceaux]
 
 # La rubrique en cours corrige les confusions : sous « Compétences », une « mission » est une compétence
