@@ -34,12 +34,14 @@ class Enveloppe(torch.nn.Module):
 
 exemple = tok(["Camille", "Martin", "Infirmière", "diplômée", "d'État"], is_split_into_words=True, return_tensors="pt")
 brut = os.path.join(a.sortie, "onnx", "model.onnx")
-torch.onnx.export(
-    Enveloppe(mod), (exemple["input_ids"], exemple["attention_mask"]), brut,
+# Exporteur « dynamo » de PyTorch : l'ancien exporteur produit un modèle faux avec les versions récentes de transformers
+n = torch.export.Dim("longueur", min=2, max=512)
+programme = torch.onnx.export(
+    Enveloppe(mod), (exemple["input_ids"], exemple["attention_mask"]),
     input_names=["input_ids", "attention_mask"], output_names=["logits"],
-    dynamic_axes={"input_ids": {0: "lot", 1: "longueur"}, "attention_mask": {0: "lot", 1: "longueur"}, "logits": {0: "lot", 1: "longueur"}},
-    opset_version=17, dynamo=False,
+    dynamic_shapes=({1: n}, {1: n}), opset_version=18, dynamo=True,
 )
+programme.save(brut, external_data=False)
 
 from onnxruntime.quantization import quantize_dynamic, QuantType
 quant = os.path.join(a.sortie, "onnx", "model_quantized.onnx")
@@ -49,13 +51,23 @@ for f in os.listdir(os.path.join(a.sortie, "onnx")):
     if f.endswith(".data"):
         os.remove(os.path.join(a.sortie, "onnx", f))
 
-# Vérification : le modèle compressé doit donner les mêmes étiquettes que l'original
+# Vérification : le modèle compressé doit donner les mêmes étiquettes que l'original, sur plusieurs textes
 import onnxruntime as ort
 s = ort.InferenceSession(quant)
-lo = s.run(None, {"input_ids": exemple["input_ids"].numpy(), "attention_mask": exemple["attention_mask"].numpy()})[0]
-with torch.no_grad():
-    ref = mod(**exemple).logits.numpy()
-print(f"Accord modèle compressé / original : {float((lo.argmax(-1) == ref.argmax(-1)).mean()):.0%}")
+textes = [["Camille", "Martin", "Infirmière", "diplômée", "d'État"],
+          "Siham Ezzine ⏎ Infirmière libérale ⏎ Exercice libéral · Béziers 01/2019 – 07/2025 ⏎ Réalisation de pansements et prélèvements sanguins ⏎ COMPÉTENCES ⏎ Rigueur ⏎ Anglais · B2".split(),
+          "EXPÉRIENCES PROFESSIONNELLES ⏎ 2021 – 2023 Data Analyst , Orange ⏎ - Analysé les ventes de 12 magasins ⏎ FORMATION ⏎ Master Data Science – Université de Lyon".split()]
+ok = tot = 0
+for t in textes:
+    e = tok(t, is_split_into_words=True, return_tensors="pt")
+    lo = s.run(None, {"input_ids": e["input_ids"].numpy(), "attention_mask": e["attention_mask"].numpy()})[0]
+    with torch.no_grad():
+        ref = mod(**e).logits.numpy()
+    ok += int((lo.argmax(-1) == ref.argmax(-1)).sum()); tot += ref.shape[1]
+accord = ok / tot
+print(f"Accord modèle compressé / original : {accord:.0%}")
+if accord < 0.9:
+    raise SystemExit("ERREUR : la conversion a abîmé le modèle, il ne faut pas le publier.")
 
 # Config et tokenizer pour Transformers.js
 tok.save_pretrained(a.sortie)

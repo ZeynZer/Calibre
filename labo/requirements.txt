@@ -9,3 +9,4 @@ protobuf
 pdfplumber
 onnx
 onnxruntime
+onnxscript
