@@ -20,7 +20,13 @@ a = ap.parse_args()
 
 os.makedirs(os.path.join(a.sortie, "onnx"), exist_ok=True)
 tok = AutoTokenizer.from_pretrained(a.modele)
-mod = AutoModelForTokenClassification.from_pretrained(a.modele).eval()
+import onnxruntime as ort
+from onnxruntime.quantization import quantize_dynamic, QuantType
+
+TEXTES = [["Camille", "Martin", "Infirmière", "diplômée", "d'État"],
+          "Siham Ezzine ⏎ Infirmière libérale ⏎ Exercice libéral · Béziers 01/2019 – 07/2025 ⏎ Réalisation de pansements et prélèvements sanguins ⏎ COMPÉTENCES ⏎ Rigueur ⏎ Anglais · B2".split(),
+          "EXPÉRIENCES PROFESSIONNELLES ⏎ 2021 – 2023 Data Analyst , Orange ⏎ - Analysé les ventes de 12 magasins ⏎ FORMATION ⏎ Master Data Science – Université de Lyon".split()]
+ENC = [tok(t, is_split_into_words=True, return_tensors="pt") for t in TEXTES]
 
 
 class Enveloppe(torch.nn.Module):
@@ -32,42 +38,57 @@ class Enveloppe(torch.nn.Module):
         return self.m(input_ids=input_ids, attention_mask=attention_mask).logits
 
 
-exemple = tok(["Camille", "Martin", "Infirmière", "diplômée", "d'État"], is_split_into_words=True, return_tensors="pt")
+def accord(chemin, ref):
+    """Part des mots où le modèle ONNX donne la même étiquette que le modèle PyTorch d'origine."""
+    s = ort.InferenceSession(chemin, providers=["CPUExecutionProvider"])
+    ok = tot = 0
+    for e, r in zip(ENC, ref):
+        lo = s.run(None, {"input_ids": e["input_ids"].numpy(), "attention_mask": e["attention_mask"].numpy()})[0]
+        ok += int((lo.argmax(-1) == r.argmax(-1)).sum()); tot += r.shape[1]
+    return ok / tot
+
+
 brut = os.path.join(a.sortie, "onnx", "model.onnx")
-# Exporteur « dynamo » de PyTorch : l'ancien exporteur produit un modèle faux avec les versions récentes de transformers
-n = torch.export.Dim("longueur", min=2, max=512)
-programme = torch.onnx.export(
-    Enveloppe(mod), (exemple["input_ids"], exemple["attention_mask"]),
-    input_names=["input_ids", "attention_mask"], output_names=["logits"],
-    dynamic_shapes=({1: n}, {1: n}), opset_version=18, dynamo=True,
-)
-programme.save(brut, external_data=False)
-
-from onnxruntime.quantization import quantize_dynamic, QuantType
-quant = os.path.join(a.sortie, "onnx", "model_quantized.onnx")
-quantize_dynamic(brut, quant, weight_type=QuantType.QInt8)
-os.remove(brut)
-for f in os.listdir(os.path.join(a.sortie, "onnx")):
-    if f.endswith(".data"):
-        os.remove(os.path.join(a.sortie, "onnx", f))
-
-# Vérification : le modèle compressé doit donner les mêmes étiquettes que l'original, sur plusieurs textes
-import onnxruntime as ort
-s = ort.InferenceSession(quant)
-textes = [["Camille", "Martin", "Infirmière", "diplômée", "d'État"],
-          "Siham Ezzine ⏎ Infirmière libérale ⏎ Exercice libéral · Béziers 01/2019 – 07/2025 ⏎ Réalisation de pansements et prélèvements sanguins ⏎ COMPÉTENCES ⏎ Rigueur ⏎ Anglais · B2".split(),
-          "EXPÉRIENCES PROFESSIONNELLES ⏎ 2021 – 2023 Data Analyst , Orange ⏎ - Analysé les ventes de 12 magasins ⏎ FORMATION ⏎ Master Data Science – Université de Lyon".split()]
-ok = tot = 0
-for t in textes:
-    e = tok(t, is_split_into_words=True, return_tensors="pt")
-    lo = s.run(None, {"input_ids": e["input_ids"].numpy(), "attention_mask": e["attention_mask"].numpy()})[0]
+mod, ref, meilleur = None, None, 0
+# 1. Conversion : on essaie deux réglages d'attention et on garde celui qui reproduit le modèle
+for attn in ("sdpa", "eager"):
+    m = AutoModelForTokenClassification.from_pretrained(a.modele, attn_implementation=attn).eval()
     with torch.no_grad():
-        ref = mod(**e).logits.numpy()
-    ok += int((lo.argmax(-1) == ref.argmax(-1)).sum()); tot += ref.shape[1]
-accord = ok / tot
-print(f"Accord modèle compressé / original : {accord:.0%}")
-if accord < 0.9:
-    raise SystemExit("ERREUR : la conversion a abîmé le modèle, il ne faut pas le publier.")
+        r = [m(**e).logits.numpy() for e in ENC]
+    n = torch.export.Dim("longueur", min=2, max=512)
+    programme = torch.onnx.export(Enveloppe(m), (ENC[0]["input_ids"], ENC[0]["attention_mask"]),
+                                  input_names=["input_ids", "attention_mask"], output_names=["logits"],
+                                  dynamic_shapes=({1: n}, {1: n}), opset_version=18, dynamo=True)
+    programme.save(brut, external_data=False)
+    acc = accord(brut, r)
+    print(f"Conversion ({attn}) : accord avant compression {acc:.0%}")
+    if acc >= 0.98:
+        mod, ref = m, r; break
+if mod is None:
+    raise SystemExit("ERREUR : la conversion ONNX elle-même ne reproduit pas le modèle. Envoie cette fenêtre à Claude.")
+
+# 2. Compression 8 bits : plusieurs réglages, on garde le meilleur
+quant = os.path.join(a.sortie, "onnx", "model_quantized.onnx")
+essai = os.path.join(a.sortie, "onnx", "essai.onnx")
+REGLAGES = [("int8", dict(weight_type=QuantType.QInt8)),
+            ("int8 par canal", dict(weight_type=QuantType.QInt8, per_channel=True)),
+            ("uint8", dict(weight_type=QuantType.QUInt8)),
+            ("int8 sans les embeddings", dict(weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul"])),
+            ("int8 par canal sans les embeddings", dict(weight_type=QuantType.QInt8, per_channel=True, op_types_to_quantize=["MatMul"]))]
+for nom, opts in REGLAGES:
+    quantize_dynamic(brut, essai, **opts)
+    acc = accord(essai, ref)
+    taille = os.path.getsize(essai) / 1e6
+    print(f"Compression {nom} : accord {acc:.0%} ({taille:.0f} Mo)")
+    if acc > meilleur and taille < 95:   # GitHub refuse les fichiers de plus de 100 Mo
+        meilleur = acc; os.replace(essai, quant)
+    if meilleur >= 0.98: break
+for f in os.listdir(os.path.join(a.sortie, "onnx")):
+    if f != "model_quantized.onnx":
+        os.remove(os.path.join(a.sortie, "onnx", f))
+print(f"Accord modèle compressé / original : {meilleur:.0%}")
+if meilleur < 0.9:
+    raise SystemExit("ERREUR : la conversion a abîmé le modèle, il ne faut pas le publier. Envoie cette fenêtre à Claude.")
 
 # Config et tokenizer pour Transformers.js
 tok.save_pretrained(a.sortie)
