@@ -36,6 +36,16 @@ python tester.py chemin\vers\un_vrai_cv.pdf
 
 Si la mémoire graphique sature : `python entrainer.py --lot 8`.
 
+## Version 2 (après le premier test sur un vrai CV)
+
+Le premier modèle avait 100 % sur les faux CV mais se trompait sur un vrai CV d'infirmière en deux colonnes. Corrections :
+- faux CV en **deux colonnes** (colonne latérale contact / compétences / langues), lues dans tous les ordres possibles, comme une extraction PDF ;
+- missions écrites **avec des noms** (« Réalisation de… », « Gestion de… ») ou à l'infinitif, et non plus seulement avec des verbes au passé ;
+- phrases **coupées sur plusieurs lignes** (missions, profil, compétences) ;
+- éléments à ignorer : CDI, CDD, durées (« 6 ans et 7 mois »), âge, permis, nationalité ;
+- plus de formats de téléphone, d'adresse, de dates et de titres de rubrique ;
+- `tester.py` détecte les colonnes d'un PDF et les lit l'une après l'autre (`--texte` pour voir le texte extrait).
+
 ## L'améliorer
 
 Le modèle ne sera jamais meilleur que les faux CV qu'on lui montre. Quand `tester.py` se trompe sur un vrai CV, regarde pourquoi (mise en page inconnue, métier absent, format de date bizarre) et ajoute ce cas au générateur. C'est la boucle normale : tester → corriger les données → réentraîner.

@@ -14,14 +14,50 @@ ap = argparse.ArgumentParser()
 ap.add_argument("fichier")
 ap.add_argument("--modele", default="modele-calibre")
 ap.add_argument("--brut", action="store_true", help="affiche chaque mot avec son étiquette")
+ap.add_argument("--texte", action="store_true", help="affiche seulement le texte extrait du PDF")
 a = ap.parse_args()
 
 
 def lire(f):
     if f.lower().endswith(".pdf"):
-        from pypdf import PdfReader
-        return "\n".join(p.extract_text() or "" for p in PdfReader(f).pages)
+        return lire_pdf(f)
     return open(f, encoding="utf-8").read()
+
+
+def lire_pdf(f):
+    """Lit un PDF colonne par colonne : repère la « gouttière » verticale vide entre une colonne latérale et la colonne principale."""
+    import pdfplumber
+    pages = []
+    with pdfplumber.open(f) as pdf:
+        for page in pdf.pages:
+            mots_p = page.extract_words(use_text_flow=False, keep_blank_chars=False, extra_attrs=["size"])
+            if not mots_p: continue
+            W = float(page.width)
+            libre, runs, debut = [], [], None
+            for x in range(int(W * .12), int(W * .6)):
+                vide = not any(m["x0"] - 1 < x < m["x1"] + 1 for m in mots_p)
+                if vide and debut is None: debut = x
+                if not vide and debut is not None: runs.append((debut, x)); debut = None
+            if debut is not None: runs.append((debut, int(W * .6)))
+            colonnes = [mots_p]
+            if runs:
+                a_, b_ = max(runs, key=lambda r: r[1] - r[0])
+                cut = (a_ + b_) / 2
+                g = [m for m in mots_p if m["x1"] <= cut]; d = [m for m in mots_p if m["x0"] >= cut]
+                if b_ - a_ >= 8 and len(g) >= 15 and len(d) >= 15:
+                    # la colonne qui contient le plus gros texte (le nom) passe en premier
+                    colonnes = sorted([g, d], key=lambda c: -max(m["size"] for m in c))
+            for col in colonnes:
+                col = sorted(col, key=lambda m: (round(m["top"]), m["x0"]))
+                lignes, cour, haut = [], [], None
+                for m in col:
+                    if haut is not None and abs(m["top"] - haut) > 3:
+                        lignes.append(" ".join(w["text"] for w in sorted(cour, key=lambda w: w["x0"]))); cour = []
+                    if not cour: haut = m["top"]
+                    cour.append(m)
+                if cour: lignes.append(" ".join(w["text"] for w in sorted(cour, key=lambda w: w["x0"])))
+                pages.append("\n".join(lignes))
+    return "\n".join(pages)
 
 
 def mots(texte):
@@ -32,14 +68,17 @@ def mots(texte):
     return out
 
 
+TEXTE = lire(a.fichier)
+if a.texte:
+    print(TEXTE); sys.exit()
+W = mots(TEXTE)
 tok = AutoTokenizer.from_pretrained(a.modele)
 mod = AutoModelForTokenClassification.from_pretrained(a.modele).eval()
-W = mots(lire(a.fichier))
 
 # Découpe en fenêtres de 180 mots pour les longs CV
 etiq = []
 for i in range(0, len(W), 180):
-    part = W[i:i + 180]
+    part = W[i:i + 180]  # ~180 mots tiennent dans les 512 sous-mots du modèle
     enc = tok(part, is_split_into_words=True, truncation=True, max_length=512, return_tensors="pt")
     with torch.no_grad():
         logits = mod(**enc).logits[0]
@@ -59,7 +98,8 @@ if a.brut:
 # Regroupe les mots en morceaux (B- puis I-)
 morceaux, cour = [], None
 for w, l in zip(W, etiq):
-    if w == RETOUR or l == "O":
+    if w == RETOUR: continue          # un retour à la ligne ne coupe pas un morceau : la suite peut être en I-
+    if l == "O":
         cour = None; continue
     t, e = l.split("-", 1)
     if t == "B" or not cour or cour[0] != e:

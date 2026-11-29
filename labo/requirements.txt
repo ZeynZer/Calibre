@@ -6,3 +6,4 @@ seqeval
 pypdf
 sentencepiece
 protobuf
+pdfplumber
