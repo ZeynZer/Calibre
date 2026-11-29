@@ -2,7 +2,11 @@
 // Les identifiants restent ici, côté serveur : secrets FT_CLIENT_ID et FT_CLIENT_SECRET.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
-const TOKEN_URL = "https://entreprise.francetravail.fr/connexion/oauth2/access_token?realm=%2Fpartenaire";
+// Nouveau serveur d'authentification (l'ancien, entreprise.francetravail.fr, est en incident) ; l'ancien reste en secours
+const TOKEN_URLS = [
+  "https://authentification-partenaire.francetravail.io/connexion/oauth2/access_token?realm=%2Fpartenaire",
+  "https://entreprise.francetravail.fr/connexion/oauth2/access_token?realm=%2Fpartenaire",
+];
 const SEARCH_URL = "https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search";
 
 const ORIGINES = [
@@ -30,7 +34,7 @@ async function getToken(): Promise<string> {
   // On essaie les formulations de « scope » utilisées par France Travail selon l'ancienneté de l'application
   const scopes = ["api_offresdemploiv2 o2dsoffre", "api_offresdemploiv2", `application_${id} api_offresdemploiv2 o2dsoffre`];
   let derniere = "";
-  for (const scope of scopes) {
+  for (const TOKEN_URL of TOKEN_URLS) for (const scope of scopes) {
     const r = await fetch(TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -40,16 +44,16 @@ async function getToken(): Promise<string> {
     if (r.ok) {
       const j = JSON.parse(texte);
       jeton = { valeur: j.access_token, expire: Date.now() + ((j.expires_in ?? 1200) - 60) * 1000 };
-      console.log(`Connexion France Travail OK (scope « ${scope} »)`);
+      console.log(`Connexion France Travail OK (${new URL(TOKEN_URL).host}, scope « ${scope} »)`);
       return jeton.valeur;
     }
     let err = "";
     try { const j = JSON.parse(texte); err = [j.error, j.error_description].filter(Boolean).join(" : "); } catch { err = texte.slice(0, 200); }
     derniere = `${r.status} ${err}`;
-    console.error(`Connexion France Travail refusée avec le scope « ${scope} » : ${derniere} (identifiant de ${id.length} caractères, clé de ${secret.length} caractères)`);
-    if (/invalid_client/i.test(err)) break; // identifiants faux : inutile d'essayer d'autres scopes
+    console.error(`Connexion France Travail refusée (${new URL(TOKEN_URL).host}, scope « ${scope} ») : ${derniere} (identifiant de ${id.length} caractères, clé de ${secret.length} caractères)`);
+    if (/invalid_client/i.test(err)) break; // identifiants refusés par ce serveur : on passe au serveur suivant
   }
-  const aide = /invalid_client/i.test(derniere) ? "identifiant ou clé secrète incorrects"
+  const aide = /invalid_client/i.test(derniere) ? "identifiants refusés, ou aucune API souscrite pour l'application (l'API Offres d'emploi v2 est désormais sur demande)"
     : /scope/i.test(derniere) ? "l'application n'est pas abonnée à l'API Offres d'emploi v2"
     : "voir les journaux de la fonction";
   throw new Error(`Authentification France Travail refusée (${derniere}) : ${aide}`);
