@@ -10,6 +10,10 @@ import torch
 from transformers import AutoTokenizer, AutoModelForTokenClassification
 
 RETOUR = "⏎"
+try:
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows : évite les erreurs d'affichage quand on redirige la sortie
+except Exception:
+    pass
 ap = argparse.ArgumentParser()
 ap.add_argument("fichier")
 ap.add_argument("--modele", default="modele-calibre")
