@@ -451,7 +451,7 @@ async function pingIA(code){
   return r.ok?await r.json():{ia:false};
 }
 function setIA(){const b=$('#iaBadge');b.classList.toggle('on',iaOK());b.lastElementChild.textContent=iaOK()?'IA connectée':'Mode local (sans IA)';
-  $('#fillIA').hidden=!iaOK();$('#goAnalyse').textContent=iaOK()?'Analyser avec l\'IA':'Analyser mon CV';}
+  $('#fillIA').hidden=!(iaOK()||IAL_DISPO);$('#goAnalyse').textContent=iaOK()?'Analyser avec l\'IA':'Analyser mon CV';}
 async function demander(prompt,tier){
   const consigne='Tu réponds UNIQUEMENT par un objet JSON valide, sans texte autour, sans balise de code.\n\n';
   let r;
@@ -621,22 +621,126 @@ if(!window.claude){$('#ftBox').hidden=false;
     try{const j=await pingIA(c);if(j.ia&&j.codeOk){CODE=c;try{localStorage.setItem('calibre-code',c)}catch(e){}SITE_IA=true;$('#codeBox').hidden=true;setIA();toast('IA activée.')}else toast('Code incorrect.')}catch(e){toast('IA injoignable.')}};
 }
 
+/* IA Calibre locale : le modèle entraîné dans le labo, exécuté dans le navigateur (Transformers.js) */
+const TJS='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js';
+const RET='⏎';let IAL=null,IAL_DISPO=false;
+async function chargerIAL(maj){
+  if(IAL)return IAL;
+  const T=await import(TJS);
+  T.env.allowRemoteModels=false;T.env.allowLocalModels=true;T.env.localModelPath=new URL('ia/',location.href).href;
+  const prog={};
+  const cb=p=>{if(p.status==='progress'&&p.file){prog[p.file]=[p.loaded||0,p.total||0];const l=Object.values(prog).reduce((a,v)=>a+v[0],0),t=Object.values(prog).reduce((a,v)=>a+v[1],0);if(t)maj(Math.round(100*l/t))}};
+  const tok=await T.AutoTokenizer.from_pretrained('calibre');
+  const model=await T.AutoModelForTokenClassification.from_pretrained('calibre',{dtype:'q8',progress_callback:cb});
+  const sp=tok.encode('');
+  IAL={T,tok,model,lab:model.config.id2label,cls:sp[0],sep:sp[sp.length-1]};return IAL;
+}
+async function etiqueterIAL(texte){
+  const {T,tok,model,lab,cls,sep}=IAL;
+  const W=lines(texte).flatMap(l=>[...l.split(/\s+/),RET]);const etiq=[];
+  for(let i=0;i<W.length;i+=180){
+    const part=W.slice(i,i+180),ids=[cls],prem=[];
+    for(const w of part){const e=tok.encode(w,{add_special_tokens:false});prem.push(ids.length<510?ids.length:-1);for(const x of e)if(ids.length<510)ids.push(x)}
+    ids.push(sep);
+    const t=a=>new T.Tensor('int64',BigInt64Array.from(a.map(BigInt)),[1,a.length]);
+    const out=await model({input_ids:t(ids),attention_mask:t(ids.map(()=>1))});
+    const L=out.logits.dims[2],d=out.logits.data;
+    for(const j of prem){if(j<0){etiq.push('O');continue}let b=0;for(let k=1;k<L;k++)if(d[j*L+k]>d[j*L+b])b=k;etiq.push(lab[b]||lab[String(b)]||'O')}
+  }
+  return {W,etiq};
+}
+const LIENS_DATES=new Set(['–','-','—','à','au','/','>','->',"jusqu'à"]);
+const alnum=w=>/[\p{L}\p{N}]/u.test(w);
+function rubrique(t){t=norm(t);for(const [k,mc] of [['comp',['competence','savoir','atout','qualite','outil','point']],['exp',['experience','parcours prof','emploi']],['form',['formation','diplome','etude','academique']],['lang',['langue']],['int',['interet','loisir','passion','activite']],['contact',['contact','coordonnee','information']],['prof',['profil','propos','objectif','presentation']]])if(mc.some(m=>t.includes(m)))return k;return null}
+function structurer(W,etiq){
+  // 1. regroupe les mots en morceaux (B- puis I-), fusionne les dates « début – fin »
+  const ms=[];let cour=null;
+  W.forEach((w,i)=>{const l=etiq[i];if(w===RET)return;
+    if(l==='O'){if(cour&&cour[0]==='DATES'&&(LIENS_DATES.has(w.toLowerCase())||!alnum(w))){cour[1].push(['à','au',"jusqu'à"].includes(w.toLowerCase())?w:'–');return}cour=null;return}
+    const t=l[0],e=l.slice(2);
+    if(e==='DATES'&&cour&&cour[0]==='DATES'){cour[1].push(w);return}
+    if(t==='B'||!cour||cour[0]!==e){cour=[e,[w]];ms.push(cour)}else cour[1].push(w)});
+  for(const m of ms)while(m[0]==='DATES'&&m[1].length>1&&(LIENS_DATES.has(m[1][m[1].length-1].toLowerCase())||!alnum(m[1][m[1].length-1])))m[1].pop();
+  // 2. la rubrique en cours corrige les confusions, 3. on recolle ce qui a été coupé sur deux lignes
+  let sec=null;const rec=[];
+  for(let [e,m] of ms.map(([e,m])=>[e,m.join(' ')])){
+    if(e==='SECTION'){sec=rubrique(m)||sec;continue}
+    if(sec==='comp'&&['MISSION','INTERET','RESUME'].includes(e))e='COMPETENCE';else if(sec==='int'&&['COMPETENCE','MISSION'].includes(e))e='INTERET';else if(sec==='lang'&&['COMPETENCE','INTERET'].includes(e))e='LANGUE';
+    const p=rec[rec.length-1],f=m.split(' ')[0].toLowerCase();
+    if(p&&['COMPETENCE','MISSION','INTERET'].includes(e)&&p[0]===e&&(/^\p{Ll}/u.test(m)||['et','de','des','du',"d'",'en','avec','ou'].includes(f)))p[1]+=' '+m;else rec.push([e,m]);
+  }
+  // 4. construit le CV de l'éditeur
+  const cv=clone(VIDE),comp=[],qual=[],lang=[],inter=[];let der=null,attente='';
+  const SAVOIR=DICO_LIST.filter(d=>d.cat==='Savoir-être');
+  const propre=x=>x.replace(/^[\s,;·|•\-–]+|[\s,;·|•\-–]+$/g,'');
+  for(let [e,m] of rec){m=propre(m);if(!m)continue;
+    if(e==='NOM'){if(!cv.nom)cv.nom=m}
+    else if(e==='TITRE'){if(!cv.titre)cv.titre=m}
+    else if(e==='EMAIL')cv.email=m;else if(e==='TEL')cv.tel=m;else if(e==='LIEN')cv.linkedin=m;
+    else if(e==='VILLE'){if(!cv.ville||/^\d+$/.test(cv.ville))cv.ville=m}
+    else if(e==='RESUME')cv.resume=(cv.resume+' '+m).trim();
+    else if(e==='POSTE'){der={poste:m,entreprise:'',lieu:'',dates:attente,puces:''};attente='';cv.experiences.push(der)}
+    else if(e==='DIPLOME'){der={diplome:m,ecole:'',dates:attente,details:''};attente='';cv.formations.push(der)}
+    else if(e==='ENTREPRISE'||e==='LIEU'){const x=cv.experiences[cv.experiences.length-1];if(der&&'poste' in der&&!der[e.toLowerCase()])der[e.toLowerCase()]=m;else if(x&&!x[e.toLowerCase()])x[e.toLowerCase()]=m}
+    else if(e==='ECOLE'){const x=cv.formations[cv.formations.length-1];if(x&&!x.ecole)x.ecole=m}
+    else if(e==='MISSION'){let x=der&&'poste' in der?der:cv.experiences[cv.experiences.length-1];if(!x){x={poste:'',entreprise:'',lieu:'',dates:'',puces:''};cv.experiences.push(x);der=x}x.puces=(x.puces?x.puces+'\n':'')+m}
+    else if(e==='DATES'){if(der&&!der.dates)der.dates=m;else attente=m}
+    else if(e==='COMPETENCE'){(SAVOIR.some(d=>d.variantes.some(v=>has(norm(m),v)))&&words(m)<=4?qual:comp).push(m)}
+    else if(e==='LANGUE')lang.push(m);else if(e==='INTERET')inter.push(m);
+  }
+  cv.competences=[...new Set(comp)].join(', ');cv.qualites=[...new Set(qual)].join(', ');cv.langues=lang.join('\n');cv.interets=[...new Set(inter)].join(', ');
+  // ville réduite à un code postal : on cherche la ville écrite juste après dans le texte
+  if(/^\d{5}$/.test(cv.ville)){const r=new RegExp(cv.ville+'\\s+([A-ZÀ-Ý][\\p{L}\\- ]{1,30})','u').exec(W.join(' '));if(r)cv.ville=cv.ville+' '+r[1].split(' ')[0]}
+  return cv;
+}
+async function remplirLocal(btn){
+  const t=btn.innerHTML;btn.disabled=true;
+  try{
+    btn.innerHTML='<span class="busy"></span> Chargement de l\'IA…';
+    await chargerIAL(p=>{btn.innerHTML=`<span class="busy"></span> Téléchargement de l'IA ${p} % (une seule fois)`});
+    btn.innerHTML='<span class="busy"></span> Lecture du CV…';
+    const {W,etiq}=await etiqueterIAL(S.cvTexte);
+    const cv=structurer(W,etiq);
+    if(!cv.nom&&!cv.experiences.length&&!cv.formations.length)throw new Error('vide');
+    S.cv=cv;S.aCompleter=['Rempli par l\'IA Calibre : vérifie chaque rubrique, surtout les dates et le début des missions.'];
+    rendreForm();apercu();save();majPill(evaluer(S.cv,S.mots,S.cible).total);toast('Éditeur rempli avec ton CV.');
+  }catch(e){console.log(e);toast(e.message==='vide'?'L\'IA n\'a rien reconnu dans ce CV : remplis l\'éditeur à la main.':'IA Calibre indisponible pour le moment.')}
+  finally{btn.disabled=false;btn.innerHTML=t}
+}
+if(!window.claude&&/^https?:/.test(location.protocol)){
+  fetch('ia/calibre/config.json',{method:'HEAD'}).then(r=>{if(r.ok){IAL_DISPO=true;setIA()}}).catch(()=>{});
+}
+
 /* import de fichier */
+/* Un CV en deux colonnes : on cherche la « gouttière » verticale vide et on lit chaque colonne séparément */
+function colonnesPDF(raw,W){
+  const items=raw.filter(it=>it.str&&it.str.trim()).map(it=>({s:it.str,x0:it.transform[4],x1:it.transform[4]+(it.width||0),y:it.transform[5],h:Math.abs(it.transform[3])||it.height||10}));
+  if(!items.length)return '';
+  const runs=[];let deb=null;
+  for(let x=Math.floor(W*.12);x<W*.6;x++){const vide=!items.some(m=>m.x0-1<x&&x<m.x1+1);if(vide&&deb===null)deb=x;if(!vide&&deb!==null){runs.push([deb,x]);deb=null}}
+  if(deb!==null)runs.push([deb,W*.6]);
+  let cols=[items];
+  if(runs.length){const [a,b]=runs.reduce((p,c)=>c[1]-c[0]>p[1]-p[0]?c:p);const cut=(a+b)/2;
+    const g=items.filter(m=>m.x1<=cut),d=items.filter(m=>m.x0>=cut);
+    if(b-a>=8&&g.length>=6&&d.length>=6)cols=[g,d].sort((A,B)=>Math.max(...B.map(m=>m.h))-Math.max(...A.map(m=>m.h)))}
+  return cols.map(col=>{col=[...col].sort((A,B)=>(B.y-A.y)||(A.x0-B.x0));const lignes=[];let cour=[],yl=null;
+    const fin=()=>{if(!cour.length)return;cour.sort((A,B)=>A.x0-B.x0);let t='',px=null;for(const m of cour){t+=(px!==null&&m.x0-px>1.5&&!t.endsWith(' ')&&!m.s.startsWith(' ')?' ':'')+m.s;px=m.x1}lignes.push(t)};
+    for(const m of col){if(yl!==null&&Math.abs(m.y-yl)>3){fin();cour=[]}if(!cour.length)yl=m.y;cour.push(m)}fin();return lignes.join('\n')}).join('\n');
+}
 async function lireFichier(f){
   const ext=f.name.split('.').pop().toLowerCase();
   if(ext==='txt')return await f.text();
   if(ext==='docx'){if(!window.mammoth)throw new Error('Lecteur Word indisponible');const r=await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()});return r.value}
   if(ext==='pdf'){if(!window.pdfjsLib)throw new Error('Lecteur PDF indisponible');
-    const pdf=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;let out='';
-    for(let i=1;i<=pdf.numPages;i++){const c=await (await pdf.getPage(i)).getTextContent();let last=null;
-      for(const it of c.items){const y=it.transform[5];if(last!==null)out+=Math.abs(y-last)>2?'\n':(it.str.startsWith(' ')?'':' ');out+=it.str;last=y}out+='\n\n'}
-    return out.replace(/[ \t]+/g,' ').split('\n').map(l=>l.trim()).join('\n').replace(/\n{3,}/g,'\n\n').trim()}
+    const pdf=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;const pages=[];
+    for(let i=1;i<=pdf.numPages;i++){const page=await pdf.getPage(i);pages.push(colonnesPDF((await page.getTextContent()).items,page.getViewport({scale:1}).width))}
+    return pages.join('\n').replace(/[ \t]+/g,' ').split('\n').map(l=>l.trim()).filter(Boolean).join('\n').trim()}
   throw new Error('Format non pris en charge');
 }
 async function importer(f){
   if(!f)return;$('#fileInfo').textContent='Lecture de '+f.name+'…';
   try{const t=await lireFichier(f);if(words(t)<20)throw new Error('Très peu de texte trouvé : ton PDF est peut-être une image scannée. Colle le texte à la main.');
-    S.cvTexte=t;S.exemple=false;$('#cvTexte').value=t;$('#exNote').hidden=true;save();$('#fileInfo').textContent=`${f.name} importé : ${words(t)} mots lus. Vérifie le texte à droite.`}
+    S.cvTexte=t;S.exemple=false;$('#cvTexte').value=t;$('#exNote').hidden=true;save();$('#fileInfo').textContent=`${f.name} importé : ${words(t)} mots lus. Vérifie le texte à droite.`+(IAL_DISPO||iaOK()?' Puis, dans « Mon CV », clique sur « Remplir depuis mon CV importé ».':'')}
   catch(e){$('#fileInfo').textContent=e.message||'Impossible de lire ce fichier.'}
 }
 const drop=$('#drop'),file=$('#file');
@@ -794,7 +898,7 @@ $('#dlPdf').onclick=()=>{if(!window.jspdf){toast('Générateur PDF indisponible,
 $('#dlTxt').onclick=()=>telecharger(nomFichier('txt'),texteBrut());
 const copier=async t=>{try{await navigator.clipboard.writeText(t);toast('Copié dans le presse-papiers.')}catch(e){toast('Copie refusée par le navigateur.')}};
 $('#cpTxt').onclick=()=>copier(texteBrut());
-$('#fillIA').onclick=async()=>{if(words(S.cvTexte)<20){toast('Importe d\'abord ton CV dans l\'onglet Cible.');return}try{await occuper($('#fillIA'),remplirIA);S.aCompleter=[];rendreForm();apercu();save();majPill(evaluer(S.cv,S.mots,S.cible).total);toast('Éditeur rempli avec ton CV.')}catch(e){}};
+$('#fillIA').onclick=async()=>{if(words(S.cvTexte)<20){toast('Importe d\'abord ton CV dans l\'onglet Cible.');return}if(IAL_DISPO&&!SAMPLE){await remplirLocal($('#fillIA'));return}try{await occuper($('#fillIA'),remplirIA);S.aCompleter=[];rendreForm();apercu();save();majPill(evaluer(S.cv,S.mots,S.cible).total);toast('Éditeur rempli avec ton CV.')}catch(e){}};
 $('#optIA').onclick=async()=>{if(!S.mots.length){toast('Lance d\'abord l\'analyse.');vue('cible');return}
   const avant=evaluer(S.cv,S.mots,S.cible).total;
   if(iaOK()){try{await occuper($('#optIA'),optimiserIA)}catch(e){optimiserLocal()}}else optimiserLocal();

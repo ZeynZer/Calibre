@@ -7,3 +7,5 @@ pypdf
 sentencepiece
 protobuf
 pdfplumber
+onnx
+onnxruntime

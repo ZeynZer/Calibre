@@ -57,13 +57,14 @@ Pistes :
 
 ## L'intégrer au site
 
-```bash
-python -m venv .venv-export && .venv-export\Scripts\activate
-pip install -r requirements-export.txt
-python exporter.py
-```
+Double-clique sur `Calibre-publier-IA.bat` (après un entraînement). Il :
+1. convertit `modele-calibre/` en ONNX et le compresse en 8 bits (`exporter.py`, vérifie que la version compressée donne les mêmes étiquettes) ;
+2. le copie dans `ia/calibre/` à la racine du dépôt ;
+3. l'envoie sur GitHub.
 
-Le dossier `web/` obtenu (~70 Mo) se met dans le dépôt, et on branche le bouton « Remplir depuis mon CV importé » dessus. Le modèle se télécharge une fois chez le visiteur puis reste en cache.
+Sur le site, le bouton « Remplir depuis mon CV importé » apparaît dès que `ia/calibre/config.json` existe. Le modèle se télécharge une fois chez le visiteur (cache du navigateur), puis tout se passe sur son appareil : le CV n'est envoyé nulle part. Le même post-traitement que `tester.py` (dates fusionnées, rubrique en cours, lignes recollées) est fait en JavaScript, et la lecture des PDF repère aussi les deux colonnes.
+
+Vérifié : sur le même CV, le navigateur et `tester.py` donnent 99,5 % d'étiquettes identiques (la petite différence vient de la compression 8 bits).
 
 ## Résultat du test de la chaîne
 

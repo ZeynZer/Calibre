@@ -1,29 +1,71 @@
 """
-Calibre · Labo — convertit le modèle pour qu'il tourne dans le navigateur (Transformers.js).
+Calibre · Labo — convertit le modèle entraîné pour qu'il tourne dans le navigateur (Transformers.js).
 
-Produit web/ avec model_quantized.onnx (8 bits, ~4 fois plus léger) et les fichiers du tokenizer.
+Utilise directement PyTorch (pas besoin d'optimum) :
+  1. export ONNX du modèle ;
+  2. compression en 8 bits (environ 4 fois plus léger) ;
+  3. copie dans ../ia/calibre/ avec la config et le tokenizer, prêt pour le site.
 
 Usage :
-  python exporter.py --modele modele-calibre
+  python exporter.py                 # lit modele-calibre/, écrit ../ia/calibre/
 """
-import argparse, os, shutil, subprocess, sys
+import argparse, json, os
+import torch
+from transformers import AutoTokenizer, AutoModelForTokenClassification
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--modele", default="modele-calibre")
-ap.add_argument("--sortie", default="web")
+ap.add_argument("--sortie", default=os.path.join("..", "ia", "calibre"))
 a = ap.parse_args()
 
-os.makedirs(f"{a.sortie}/onnx", exist_ok=True)
-subprocess.run([sys.executable, "-m", "optimum.exporters.onnx", "--model", a.modele,
-                "--task", "token-classification", a.sortie + "/tmp"], check=True)
+os.makedirs(os.path.join(a.sortie, "onnx"), exist_ok=True)
+tok = AutoTokenizer.from_pretrained(a.modele)
+mod = AutoModelForTokenClassification.from_pretrained(a.modele).eval()
+
+
+class Enveloppe(torch.nn.Module):
+    """Ne renvoie que les logits, avec des entrées simples : plus robuste à l'export."""
+    def __init__(self, m):
+        super().__init__(); self.m = m
+
+    def forward(self, input_ids, attention_mask):
+        return self.m(input_ids=input_ids, attention_mask=attention_mask).logits
+
+
+exemple = tok(["Camille", "Martin", "Infirmière", "diplômée", "d'État"], is_split_into_words=True, return_tensors="pt")
+brut = os.path.join(a.sortie, "onnx", "model.onnx")
+torch.onnx.export(
+    Enveloppe(mod), (exemple["input_ids"], exemple["attention_mask"]), brut,
+    input_names=["input_ids", "attention_mask"], output_names=["logits"],
+    dynamic_axes={"input_ids": {0: "lot", 1: "longueur"}, "attention_mask": {0: "lot", 1: "longueur"}, "logits": {0: "lot", 1: "longueur"}},
+    opset_version=17, dynamo=False,
+)
 
 from onnxruntime.quantization import quantize_dynamic, QuantType
-quantize_dynamic(f"{a.sortie}/tmp/model.onnx", f"{a.sortie}/onnx/model_quantized.onnx", weight_type=QuantType.QInt8)
-# config + tokenizer : on les reprend directement du modèle entraîné
-for dossier in (f"{a.sortie}/tmp", a.modele):
-    for f in os.listdir(dossier):
-        if f.endswith((".json", ".model", ".txt")) and not f.startswith(("training_args", "trainer_state")):
-            shutil.copy(f"{dossier}/{f}", f"{a.sortie}/{f}")
-shutil.rmtree(f"{a.sortie}/tmp")
-taille = os.path.getsize(f"{a.sortie}/onnx/model_quantized.onnx") / 1e6
-print(f"Modèle web prêt dans {a.sortie}/ ({taille:.0f} Mo). Envoie-le à Claude pour l'intégrer à Calibre.")
+quant = os.path.join(a.sortie, "onnx", "model_quantized.onnx")
+quantize_dynamic(brut, quant, weight_type=QuantType.QInt8)
+os.remove(brut)
+for f in os.listdir(os.path.join(a.sortie, "onnx")):
+    if f.endswith(".data"):
+        os.remove(os.path.join(a.sortie, "onnx", f))
+
+# Vérification : le modèle compressé doit donner les mêmes étiquettes que l'original
+import onnxruntime as ort
+s = ort.InferenceSession(quant)
+lo = s.run(None, {"input_ids": exemple["input_ids"].numpy(), "attention_mask": exemple["attention_mask"].numpy()})[0]
+with torch.no_grad():
+    ref = mod(**exemple).logits.numpy()
+print(f"Accord modèle compressé / original : {float((lo.argmax(-1) == ref.argmax(-1)).mean()):.0%}")
+
+# Config et tokenizer pour Transformers.js
+tok.save_pretrained(a.sortie)
+cfg = mod.config.to_dict()
+json.dump(cfg, open(os.path.join(a.sortie, "config.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+tc_path = os.path.join(a.sortie, "tokenizer_config.json")
+tc = json.load(open(tc_path, encoding="utf-8"))
+tc["tokenizer_class"] = {"camembert": "CamembertTokenizer", "bert": "BertTokenizer"}.get(cfg.get("model_type"), tc.get("tokenizer_class"))
+json.dump(tc, open(tc_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+for f in os.listdir(a.sortie):  # Transformers.js n'a besoin que de tokenizer.json
+    if f.endswith((".model", ".bin")) or f in ("special_tokens_map.json", "added_tokens.json", "chat_template.jinja"):
+        os.remove(os.path.join(a.sortie, f))
+print(f"Modèle web prêt dans {os.path.abspath(a.sortie)} ({os.path.getsize(quant) / 1e6:.0f} Mo).")
