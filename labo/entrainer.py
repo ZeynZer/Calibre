@@ -83,7 +83,11 @@ p = t.predict(ds["validation"])
 pred = np.argmax(p.predictions, axis=-1)
 P = [[id2label[x] for x, y in zip(pp, vv) if y != -100] for pp, vv in zip(pred, p.label_ids)]
 V = [[id2label[y] for x, y in zip(pp, vv) if y != -100] for pp, vv in zip(pred, p.label_ids)]
-print(classification_report(V, P, digits=3))
+rapport = classification_report(V, P, digits=3)
+print(rapport)
+with open("resultats-entrainement.txt", "w", encoding="utf-8") as f:
+    f.write(f"Modèle de départ : {a.modele}\nCV d'entraînement : {len(ds['train'])}\nÉpoques : {a.epoques}\n")
+    f.write(f"Carte graphique : {torch.cuda.get_device_name(0) if gpu else 'aucune'}\n\n{rapport}")
 
 t.save_model(a.sortie); tok.save_pretrained(a.sortie)
 print(f"Modèle enregistré dans {a.sortie}/ — teste-le avec : python tester.py mon_cv.pdf")
