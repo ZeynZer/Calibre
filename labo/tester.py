@@ -124,14 +124,16 @@ morceaux = [(e, " ".join(m)) for e, m in morceaux]
 # La rubrique en cours corrige les confusions : sous « Compétences », une « mission » est une compétence
 import re, unicodedata
 def rubrique(titre):
-    t = unicodedata.normalize("NFD", titre.lower()).encode("ascii", "ignore").decode()
-    for k, mots_cles in (("comp", ("competence", "savoir", "atout", "qualite", "outil", "point")), ("exp", ("experience", "parcours prof", "emploi")),
+    t = unicodedata.normalize("NFD", titre.lower()).encode("ascii", "ignore").decode().replace(" ", "")
+    for k, mots_cles in (("comp", ("competence", "savoir", "atout", "qualite", "outil", "point")), ("exp", ("experience", "parcoursprof", "emploi")),
                          ("form", ("formation", "diplome", "etude", "academique")), ("lang", ("langue",)), ("int", ("interet", "loisir", "passion", "activite")),
                          ("contact", ("contact", "coordonnee", "information")), ("prof", ("profil", "propos", "objectif", "presentation"))):
         if any(m in t for m in mots_cles): return k
     return None
-section, corriges = None, []
+section, corriges, vu_poste = None, [], False
 for e, m in morceaux:
+    if e == "POSTE": vu_poste = True
+    if e == "MISSION" and not vu_poste and section != "exp": e = "RESUME"
     if e == "SECTION": section = rubrique(m) or section
     elif section == "comp" and e in ("MISSION", "INTERET", "RESUME"): e = "COMPETENCE"
     elif section == "int" and e in ("COMPETENCE", "MISSION"): e = "INTERET"

@@ -651,7 +651,7 @@ async function etiqueterIAL(texte){
 }
 const LIENS_DATES=new Set(['–','-','—','à','au','/','>','->',"jusqu'à"]);
 const alnum=w=>/[\p{L}\p{N}]/u.test(w);
-function rubrique(t){t=norm(t);for(const [k,mc] of [['comp',['competence','savoir','atout','qualite','outil','point']],['exp',['experience','parcours prof','emploi']],['form',['formation','diplome','etude','academique']],['lang',['langue']],['int',['interet','loisir','passion','activite']],['contact',['contact','coordonnee','information']],['prof',['profil','propos','objectif','presentation']]])if(mc.some(m=>t.includes(m)))return k;return null}
+function rubrique(t){t=norm(t).replace(/\s+/g,'');for(const [k,mc] of [['comp',['competence','savoir','atout','qualite','outil','point']],['exp',['experience','parcoursprof','emploi']],['form',['formation','diplome','etude','academique']],['lang',['langue']],['int',['interet','loisir','passion','activite']],['contact',['contact','coordonnee','information']],['prof',['profil','propos','objectif','presentation']]])if(mc.some(m=>t.includes(m)))return k;return null}
 function structurer(W,etiq){
   // 1. regroupe les mots en morceaux (B- puis I-), fusionne les dates « début – fin »
   const ms=[];let cour=null;
@@ -662,9 +662,11 @@ function structurer(W,etiq){
     if(t==='B'||!cour||cour[0]!==e){cour=[e,[w]];ms.push(cour)}else cour[1].push(w)});
   for(const m of ms)while(m[0]==='DATES'&&m[1].length>1&&(LIENS_DATES.has(m[1][m[1].length-1].toLowerCase())||!alnum(m[1][m[1].length-1])))m[1].pop();
   // 2. la rubrique en cours corrige les confusions, 3. on recolle ce qui a été coupé sur deux lignes
-  let sec=null;const rec=[];
+  let sec=null,vuPoste=false;const rec=[];
   for(let [e,m] of ms.map(([e,m])=>[e,m.join(' ')])){
     if(e==='SECTION'){sec=rubrique(m)||sec;continue}
+    if(e==='POSTE')vuPoste=true;
+    if(e==='MISSION'&&!vuPoste&&sec!=='exp')e='RESUME';
     if(sec==='comp'&&['MISSION','INTERET','RESUME'].includes(e))e='COMPETENCE';else if(sec==='int'&&['COMPETENCE','MISSION'].includes(e))e='INTERET';else if(sec==='lang'&&['COMPETENCE','INTERET'].includes(e))e='LANGUE';
     const p=rec[rec.length-1],f=m.split(' ')[0].toLowerCase();
     if(p&&['COMPETENCE','MISSION','INTERET'].includes(e)&&p[0]===e&&(/^\p{Ll}/u.test(m)||['et','de','des','du',"d'",'en','avec','ou'].includes(f)))p[1]+=' '+m;else rec.push([e,m]);
@@ -724,7 +726,7 @@ function colonnesPDF(raw,W){
     const g=items.filter(m=>m.x1<=cut),d=items.filter(m=>m.x0>=cut);
     if(b-a>=8&&g.length>=6&&d.length>=6)cols=[g,d].sort((A,B)=>Math.max(...B.map(m=>m.h))-Math.max(...A.map(m=>m.h)))}
   return cols.map(col=>{col=[...col].sort((A,B)=>(B.y-A.y)||(A.x0-B.x0));const lignes=[];let cour=[],yl=null;
-    const fin=()=>{if(!cour.length)return;cour.sort((A,B)=>A.x0-B.x0);let t='',px=null;for(const m of cour){t+=(px!==null&&m.x0-px>1.5&&!t.endsWith(' ')&&!m.s.startsWith(' ')?' ':'')+m.s;px=m.x1}lignes.push(t)};
+    const fin=()=>{if(!cour.length)return;cour.sort((A,B)=>A.x0-B.x0);let t='',px=null;for(const m of cour){t+=(px!==null&&m.x0-px>Math.max(1.5,m.h*.2)&&!t.endsWith(' ')&&!m.s.startsWith(' ')?' ':'')+m.s;px=m.x1}lignes.push(t)};
     for(const m of col){if(yl!==null&&Math.abs(m.y-yl)>3){fin();cour=[]}if(!cour.length)yl=m.y;cour.push(m)}fin();return lignes.join('\n')}).join('\n');
 }
 async function lireFichier(f){
